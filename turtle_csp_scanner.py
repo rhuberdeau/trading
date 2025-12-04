@@ -4,6 +4,8 @@ import yfinance as yf
 from datetime import datetime, timedelta
 from math import sqrt
 from tqdm import tqdm
+import os
+from pathlib import Path
 
 # ---------------------------
 # Utilities / Indicators
@@ -245,6 +247,77 @@ def find_csp_candidates(ticker_symbol,
     return []
 
 # ---------------------------
+# Data persistence helpers
+# ---------------------------
+def get_data_dir():
+    """Returns the data directory path, creates it if it doesn't exist."""
+    data_dir = Path("D:/projects/trading/data")
+    data_dir.mkdir(exist_ok=True)
+    return data_dir
+
+def load_historical_data(ticker, data_dir=None):
+    """Load stored historical data for a ticker. Returns None if not found."""
+    if data_dir is None:
+        data_dir = get_data_dir()
+    file_path = data_dir / f"{ticker}_history.csv"
+    if file_path.exists():
+        try:
+            df = pd.read_csv(file_path, index_col=0, parse_dates=True)
+            return df
+        except Exception as e:
+            print(f"Error loading {ticker} data: {e}")
+            return None
+    return None
+
+def save_historical_data(ticker, df, data_dir=None):
+    """Save historical data for a ticker to CSV."""
+    if data_dir is None:
+        data_dir = get_data_dir()
+    file_path = data_dir / f"{ticker}_history.csv"
+    try:
+        df.to_csv(file_path)
+    except Exception as e:
+        print(f"Error saving {ticker} data: {e}")
+
+def fetch_and_update_historical_data(ticker, start_date, yf_ticker=None):
+    """
+    Fetches historical data, merging with stored data if available.
+    Only fetches new days since the last stored date.
+    Returns the complete DataFrame.
+    """
+    if yf_ticker is None:
+        yf_ticker = yf.Ticker(ticker)
+    
+    # Try to load existing data
+    stored_data = load_historical_data(ticker)
+    
+    if stored_data is not None and not stored_data.empty:
+        # Get the last date we have
+        last_date = stored_data.index.max()
+        # Fetch only new data since last date (add 1 day to avoid overlap)
+        fetch_start = (last_date + timedelta(days=1)).strftime("%Y-%m-%d")
+        # Fetch new data
+        new_data = yf_ticker.history(start=fetch_start, interval='1d', actions=False)
+        
+        if new_data is not None and not new_data.empty:
+            # Combine old and new data
+            combined = pd.concat([stored_data, new_data])
+            # Remove duplicates (in case of overlap) and sort
+            combined = combined[~combined.index.duplicated(keep='last')].sort_index()
+            # Save updated data
+            save_historical_data(ticker, combined)
+            return combined
+        else:
+            # No new data, return stored data
+            return stored_data
+    else:
+        # No stored data, fetch everything
+        hist = yf_ticker.history(start=start_date, interval='1d', actions=False)
+        if hist is not None and not hist.empty:
+            save_historical_data(ticker, hist)
+        return hist
+
+# ---------------------------
 # Scanner that ties everything together
 # ---------------------------
 def turtle_csp_scanner(tickers,
@@ -273,8 +346,8 @@ def turtle_csp_scanner(tickers,
     for ticker in tqdm(tickers, desc="Scanning tickers"):
         try:
             yf_ticker = yf.Ticker(ticker)
-            # fetch history
-            hist = yf_ticker.history(start=start_date, interval='1d', actions=False)
+            # fetch history (using persisted data, only downloading new days)
+            hist = fetch_and_update_historical_data(ticker, start_date, yf_ticker)
             if hist is None or hist.empty or len(hist) < ma_long + 10:
                 continue
 
